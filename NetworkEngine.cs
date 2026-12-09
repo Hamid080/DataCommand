@@ -144,35 +144,44 @@ public sealed class NetworkEngine : IDisposable
         bool loaded = WinDivertNative.EnsureLoaded(out var loadStatus);
         if (loaded)
         {
-            _flowHandle = WinDivertNative.WinDivertOpen(
-                "true",
-                WinDivertLayer.Flow,
-                0,
-                WinDivertFlags.Sniff | WinDivertFlags.RecvOnly);
-
-            _netHandle = WinDivertNative.WinDivertOpen(
-                "!loopback and (tcp or udp)",
-                WinDivertLayer.Network,
-                0,
-                WinDivertFlags.None);
-
-            if (_flowHandle != WinDivertNative.InvalidHandle && _netHandle != WinDivertNative.InvalidHandle)
+            try
             {
-                _winDivertActive = true;
-                _engineStatus = "FULL ENGINE: WinDivert Packet Shaper + VPN Deep-Inspect + Firewall";
-                _flowThread = new Thread(FlowLoop) { IsBackground = true, Name = "DC-FlowLoop", Priority = ThreadPriority.AboveNormal };
-                _netThread = new Thread(NetworkLoop) { IsBackground = true, Name = "DC-NetLoop", Priority = ThreadPriority.Highest };
-                _pacingThread = new Thread(PacingLoop) { IsBackground = true, Name = "DC-PacingLoop", Priority = ThreadPriority.AboveNormal };
-                _flowThread.Start();
-                _netThread.Start();
-                _pacingThread.Start();
-                EnsureProxyLoopStartedIfNeeded();
+                _flowHandle = WinDivertNative.WinDivertOpen(
+                    "true",
+                    WinDivertLayer.Flow,
+                    0,
+                    WinDivertFlags.Sniff | WinDivertFlags.RecvOnly);
+
+                _netHandle = WinDivertNative.WinDivertOpen(
+                    "!loopback and (tcp or udp)",
+                    WinDivertLayer.Network,
+                    0,
+                    WinDivertFlags.None);
+
+                if (_flowHandle != WinDivertNative.InvalidHandle && _netHandle != WinDivertNative.InvalidHandle)
+                {
+                    _winDivertActive = true;
+                    _engineStatus = "FULL ENGINE: WinDivert Packet Shaper + VPN Deep-Inspect + Firewall";
+                    _flowThread = new Thread(FlowLoop) { IsBackground = true, Name = "DC-FlowLoop", Priority = ThreadPriority.AboveNormal };
+                    _netThread = new Thread(NetworkLoop) { IsBackground = true, Name = "DC-NetLoop", Priority = ThreadPriority.Highest };
+                    _pacingThread = new Thread(PacingLoop) { IsBackground = true, Name = "DC-PacingLoop", Priority = ThreadPriority.AboveNormal };
+                    _flowThread.Start();
+                    _netThread.Start();
+                    _pacingThread.Start();
+                    EnsureProxyLoopStartedIfNeeded();
+                }
+                else
+                {
+                    CloseWinDivertHandles();
+                    _winDivertActive = false;
+                    _engineStatus = "FALLBACK ENGINE: Socket Table + Firewall + Service Control (WinDivert handle failed)";
+                }
             }
-            else
+            catch (Exception ex)
             {
                 CloseWinDivertHandles();
                 _winDivertActive = false;
-                _engineStatus = "FALLBACK ENGINE: Socket Table + Firewall + Service Control (WinDivert handle failed)";
+                _engineStatus = $"FALLBACK ENGINE: WinDivert error ({ex.Message})";
             }
         }
         else

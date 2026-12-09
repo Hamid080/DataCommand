@@ -28,9 +28,17 @@ public sealed class MainForm : Form
     private readonly System.Windows.Forms.Timer _uiTimer = new() { Interval = 1000 };
     private readonly System.Windows.Forms.Timer _linkTimer = new() { Interval = 4500 };
 
+    private static readonly Font FontCellBold82 = new("Segoe UI", 8.2f, FontStyle.Bold);
+    private static readonly Font FontCellBold78 = new("Segoe UI", 7.8f, FontStyle.Bold);
+    private static readonly Font FontMonoBold85 = new("Consolas", 8.5f, FontStyle.Bold);
+    private static readonly Font FontMono83 = new("Consolas", 8.3f);
+
     private readonly NotifyIcon _trayIcon = new();
     private Icon? _currentTrayIcon;
     private bool _exitingCleanly;
+    private bool _started;
+    private bool _shutdownDone;
+    private bool _suppressSelectionChange;
 
     // State
     private AppFilterTab _activeFilter = AppFilterTab.All;
@@ -120,14 +128,33 @@ public sealed class MainForm : Form
         ApplyModeVisuals();
         RefreshRulesTab();
 
+        _uiTimer.Tick += (_, _) => RefreshUiTick();
+        _linkTimer.Tick += (_, _) => ProbeLinkAndApplyHotspotPolicies();
+    }
+
+    protected override void OnHandleCreated(EventArgs e)
+    {
+        base.OnHandleCreated(e);
+        // Enable Windows 11 dark titlebar
+        try
+        {
+            int useDark = 1;
+            DwmSetWindowAttribute(Handle, 20, ref useDark, sizeof(int));
+        }
+        catch { }
+    }
+
+    protected override void OnShown(EventArgs e)
+    {
+        base.OnShown(e);
+        if (_started) return;
+        _started = true;
+
         _networkEngine.Start();
         UpdateEngineBadges();
         ProbeLinkAndApplyHotspotPolicies();
 
-        _uiTimer.Tick += (_, _) => RefreshUiTick();
         _uiTimer.Start();
-
-        _linkTimer.Tick += (_, _) => ProbeLinkAndApplyHotspotPolicies();
         _linkTimer.Start();
     }
 
@@ -141,14 +168,6 @@ public sealed class MainForm : Form
         BackColor = Theme.BgWindow;
         ForeColor = Theme.TextPrimary;
         Font = new Font("Segoe UI", 9f);
-
-        // Enable Windows 11 dark titlebar
-        try
-        {
-            int useDark = 1;
-            DwmSetWindowAttribute(Handle, 20, ref useDark, sizeof(int));
-        }
-        catch { }
 
         FormClosing += MainForm_FormClosing;
     }
@@ -618,6 +637,7 @@ public sealed class MainForm : Form
 
         _gridApps.SelectionChanged += (_, _) =>
         {
+            if (_suppressSelectionChange) return;
             if (_gridApps.SelectedRows.Count > 0)
             {
                 _selectedIdentityKey = _gridApps.SelectedRows[0].Cells["Key"].Value?.ToString() ?? "";
@@ -706,7 +726,24 @@ public sealed class MainForm : Form
 
         // Tab 2: Selected App Inspector & Sockets
         var tabInspect = new TabPage("Selected App Sockets & Details") { BackColor = Theme.BgCard, ForeColor = Theme.TextPrimary };
-        var split = new SplitContainer { Dock = DockStyle.Fill, Orientation = Orientation.Vertical, SplitterDistance = 380 };
+        var split = new SplitContainer
+        {
+            Dock = DockStyle.Fill,
+            Orientation = Orientation.Vertical,
+            Panel1MinSize = 100,
+            Panel2MinSize = 100
+        };
+        bool splitterInitialized = false;
+        split.SizeChanged += (_, _) =>
+        {
+            if (splitterInitialized) return;
+            int minTotal = split.Panel1MinSize + split.Panel2MinSize + split.SplitterWidth + 20;
+            if (split.Width > minTotal)
+            {
+                split.SplitterDistance = Math.Clamp(380, split.Panel1MinSize, split.Width - split.Panel2MinSize - split.SplitterWidth);
+                splitterInitialized = true;
+            }
+        };
         _txtInspector = new TextBox
         {
             Dock = DockStyle.Fill,
@@ -816,7 +853,7 @@ public sealed class MainForm : Form
 
         if (col == "State")
         {
-            e.CellStyle!.Font = new Font("Segoe UI", 8.2f, FontStyle.Bold);
+            e.CellStyle!.Font = FontCellBold82;
             if (val.Contains("QUARANTINED") || val.Contains("FROZEN"))
                 e.CellStyle.ForeColor = Theme.Crimson;
             else if (val.Contains("THROTTLED"))
@@ -828,7 +865,7 @@ public sealed class MainForm : Form
         }
         else if (col == "Category")
         {
-            e.CellStyle!.Font = new Font("Segoe UI", 7.8f, FontStyle.Bold);
+            e.CellStyle!.Font = FontCellBold78;
             e.CellStyle.ForeColor = val is "WIN UPDATE" or "TELEMETRY" or "STORE/BITS" or "CLOUD SYNC" or "GAME/PATCH"
                 ? Theme.Crimson
                 : val == "VPN CARRIER" ? Theme.Violet
@@ -837,12 +874,12 @@ public sealed class MainForm : Form
         }
         else if (col == "Rate")
         {
-            e.CellStyle!.Font = new Font("Consolas", 8.5f, FontStyle.Bold);
+            e.CellStyle!.Font = FontMonoBold85;
             e.CellStyle.ForeColor = val != "—" ? Theme.Cyan : Theme.TextMuted;
         }
         else if (col == "Blocked")
         {
-            e.CellStyle!.Font = new Font("Consolas", 8.3f);
+            e.CellStyle!.Font = FontMono83;
             e.CellStyle.ForeColor = val != "0" ? Theme.Crimson : Theme.TextMuted;
         }
     }
@@ -927,59 +964,65 @@ public sealed class MainForm : Form
         _ = Task.Run(() =>
         {
             var info = HotspotManager.ProbeActiveLink();
-            if (IsDisposed) return;
+            if (IsDisposed || !IsHandleCreated) return;
 
-            BeginInvoke(() =>
+            try
             {
-                _linkStatus = info;
-                if (!info.IsConnected)
+                BeginInvoke(() =>
                 {
-                    _lblLinkInfo.Text = "Offline / No active internet gateway";
-                    _lblLinkInfo.ForeColor = Theme.TextMuted;
-                    _lblMeterStatus.Text = "Meter: Offline";
-                    _lblMeterStatus.ForeColor = Theme.TextMuted;
-                    _autoAppliedHotspotForCurrentLink = false;
-                    return;
-                }
-
-                string hotspotTag = info.LooksLikeHotspot ? $" 📱 {info.HotspotHint}" : "";
-                _lblLinkInfo.Text = $"{info.SsidOrProfile} ({info.GatewayIp}){hotspotTag}";
-                _lblLinkInfo.ForeColor = info.LooksLikeHotspot ? Theme.Cyan : Theme.TextPrimary;
-
-                if (info.IsWindowsMetered == true)
-                {
-                    _lblMeterStatus.Text = "Windows Meter: METERED ✓";
-                    _lblMeterStatus.ForeColor = Theme.Emerald;
-                    _btnForceMetered.Visible = false;
-                }
-                else if (info.IsWindowsMetered == false)
-                {
-                    _lblMeterStatus.Text = "⚠ WINDOWS SEES UNLIMITED!";
-                    _lblMeterStatus.ForeColor = Theme.Crimson;
-                    _btnForceMetered.Visible = true;
-                }
-                else
-                {
-                    _lblMeterStatus.Text = "Meter: Unknown (Click to Force)";
-                    _lblMeterStatus.ForeColor = Theme.Amber;
-                    _btnForceMetered.Visible = true;
-                }
-
-                if (info.LooksLikeHotspot && !_autoAppliedHotspotForCurrentLink)
-                {
-                    _autoAppliedHotspotForCurrentLink = true;
-                    if (_prefs.AutoEnableRestrictedOnHotspot && _prefs.ShieldMode != ShieldMode.Restricted)
+                    if (IsDisposed) return;
+                    _linkStatus = info;
+                    if (!info.IsConnected)
                     {
-                        SetShieldMode(ShieldMode.Restricted);
-                        _trayIcon.ShowBalloonTip(3500, "Hotspot Detected — Restricted Mode Active",
-                            $"Phone hotspot ({info.SsidOrProfile}) detected. Only Firefox, AntiGravity & your allowlist can use data.", ToolTipIcon.Info);
+                        _lblLinkInfo.Text = "Offline / No active internet gateway";
+                        _lblLinkInfo.ForeColor = Theme.TextMuted;
+                        _lblMeterStatus.Text = "Meter: Offline";
+                        _lblMeterStatus.ForeColor = Theme.TextMuted;
+                        _autoAppliedHotspotForCurrentLink = false;
+                        return;
                     }
-                    else if (_prefs.AutoForceMeteredOnHotspot && info.IsWindowsMetered == false)
+
+                    string hotspotTag = info.LooksLikeHotspot ? $" 📱 {info.HotspotHint}" : "";
+                    _lblLinkInfo.Text = $"{info.SsidOrProfile} ({info.GatewayIp}){hotspotTag}";
+                    _lblLinkInfo.ForeColor = info.LooksLikeHotspot ? Theme.Cyan : Theme.TextPrimary;
+
+                    if (info.IsWindowsMetered == true)
                     {
-                        ForceMeteredNow();
+                        _lblMeterStatus.Text = "Windows Meter: METERED ✓";
+                        _lblMeterStatus.ForeColor = Theme.Emerald;
+                        _btnForceMetered.Visible = false;
                     }
-                }
-            });
+                    else if (info.IsWindowsMetered == false)
+                    {
+                        _lblMeterStatus.Text = "⚠ WINDOWS SEES UNLIMITED!";
+                        _lblMeterStatus.ForeColor = Theme.Crimson;
+                        _btnForceMetered.Visible = true;
+                    }
+                    else
+                    {
+                        _lblMeterStatus.Text = "Meter: Unknown (Click to Force)";
+                        _lblMeterStatus.ForeColor = Theme.Amber;
+                        _btnForceMetered.Visible = true;
+                    }
+
+                    if (info.LooksLikeHotspot && !_autoAppliedHotspotForCurrentLink)
+                    {
+                        _autoAppliedHotspotForCurrentLink = true;
+                        if (_prefs.AutoEnableRestrictedOnHotspot && _prefs.ShieldMode != ShieldMode.Restricted)
+                        {
+                            SetShieldMode(ShieldMode.Restricted);
+                            _trayIcon.ShowBalloonTip(3500, "Hotspot Detected — Restricted Mode Active",
+                                $"Phone hotspot ({info.SsidOrProfile}) detected. Only Firefox, AntiGravity & your allowlist can use data.", ToolTipIcon.Info);
+                        }
+                        else if (_prefs.AutoForceMeteredOnHotspot && info.IsWindowsMetered == false)
+                        {
+                            ForceMeteredNow();
+                        }
+                    }
+                });
+            }
+            catch (ObjectDisposedException) { }
+            catch (InvalidOperationException) { }
         });
     }
 
@@ -988,12 +1031,18 @@ public sealed class MainForm : Form
         _ = Task.Run(() =>
         {
             HotspotManager.ForceWindowsMetered(out var msg);
-            if (IsDisposed) return;
-            BeginInvoke(() =>
+            if (IsDisposed || !IsHandleCreated) return;
+            try
             {
-                ProbeLinkAndApplyHotspotPolicies();
-                AppendUiEvent("METERED", "Windows Network", msg);
-            });
+                BeginInvoke(() =>
+                {
+                    if (IsDisposed) return;
+                    ProbeLinkAndApplyHotspotPolicies();
+                    AppendUiEvent("METERED", "Windows Network", msg);
+                });
+            }
+            catch (ObjectDisposedException) { }
+            catch (InvalidOperationException) { }
         });
     }
 
@@ -1002,13 +1051,19 @@ public sealed class MainForm : Form
         _ = Task.Run(() =>
         {
             var (stopped, severed) = HotspotManager.SuppressKnownHogServices(_identityService, _networkEngine);
-            if (IsDisposed) return;
-            BeginInvoke(() =>
+            if (IsDisposed || !IsHandleCreated) return;
+            try
             {
-                AppendUiEvent("SUPPRESS HOGS", "Windows Update / Telemetry / Cloud",
-                    $"Stopped {stopped} hog service(s), severed {severed} active socket(s).");
-                RefreshUiTick();
-            });
+                BeginInvoke(() =>
+                {
+                    if (IsDisposed) return;
+                    AppendUiEvent("SUPPRESS HOGS", "Windows Update / Telemetry / Cloud",
+                        $"Stopped {stopped} hog service(s), severed {severed} active socket(s).");
+                    RefreshUiTick();
+                });
+            }
+            catch (ObjectDisposedException) { }
+            catch (InvalidOperationException) { }
         });
     }
 
@@ -1108,54 +1163,62 @@ public sealed class MainForm : Form
         int firstDisplayed = _gridApps.FirstDisplayedScrollingRowIndex;
         string keepSelection = _selectedIdentityKey;
 
+        _suppressSelectionChange = true;
         _gridApps.SuspendLayout();
-        _gridApps.Rows.Clear();
-
-        int selectedIdx = -1;
-        for (int i = 0; i < sorted.Count; i++)
+        try
         {
-            var s = sorted[i];
-            string state = s.IsVpnCarrier ? "VPN CARRIER"
-                : s.IsFrozen ? "FROZEN"
-                : s.Action == AppRuleAction.Quarantine ? "QUARANTINED"
-                : s.Action == AppRuleAction.Throttle ? $"THROTTLED ↓{s.DownLimitKbps}K"
-                : "ALLOWED";
+            _gridApps.Rows.Clear();
 
-            string rate = (s.DownBytesPerSec >= 10 || s.UpBytesPerSec >= 10)
-                ? $"↓{FormatRate(s.DownBytesPerSec)}  ↑{FormatRate(s.UpBytesPerSec)}"
-                : "—";
+            int selectedIdx = -1;
+            for (int i = 0; i < sorted.Count; i++)
+            {
+                var s = sorted[i];
+                string state = s.IsVpnCarrier ? "VPN CARRIER"
+                    : s.IsFrozen ? "FROZEN"
+                    : s.Action == AppRuleAction.Quarantine ? "QUARANTINED"
+                    : s.Action == AppRuleAction.Throttle ? $"THROTTLED ↓{s.DownLimitKbps}K"
+                    : "ALLOWED";
 
-            string blockedStr = s.BlockedPackets > 0
-                ? $"{FormatBytes(s.BlockedBytes)} ({s.BlockedPackets})"
-                : "0";
+                string rate = (s.DownBytesPerSec >= 10 || s.UpBytesPerSec >= 10)
+                    ? $"↓{FormatRate(s.DownBytesPerSec)}  ↑{FormatRate(s.UpBytesPerSec)}"
+                    : "—";
 
-            string socketsStr = $"{s.ActiveTcpCount}T · {s.ActiveUdpCount}U";
+                string blockedStr = s.BlockedPackets > 0
+                    ? $"{FormatBytes(s.BlockedBytes)} ({s.BlockedPackets})"
+                    : "0";
 
-            int rowIdx = _gridApps.Rows.Add(
-                s.IdentityKey,
-                s.DisplayName,
-                HogCatalog.CategoryTag(s.Category),
-                state,
-                rate,
-                FormatBytes(s.TotalBytes),
-                blockedStr,
-                socketsStr,
-                string.IsNullOrEmpty(s.TopRemoteEndpoint) ? "—" : s.TopRemoteEndpoint);
+                string socketsStr = $"{s.ActiveTcpCount}T · {s.ActiveUdpCount}U";
 
-            if (s.IdentityKey.Equals(keepSelection, StringComparison.OrdinalIgnoreCase))
-                selectedIdx = rowIdx;
+                int rowIdx = _gridApps.Rows.Add(
+                    s.IdentityKey,
+                    s.DisplayName,
+                    HogCatalog.CategoryTag(s.Category),
+                    state,
+                    rate,
+                    FormatBytes(s.TotalBytes),
+                    blockedStr,
+                    socketsStr,
+                    string.IsNullOrEmpty(s.TopRemoteEndpoint) ? "—" : s.TopRemoteEndpoint);
+
+                if (s.IdentityKey.Equals(keepSelection, StringComparison.OrdinalIgnoreCase))
+                    selectedIdx = rowIdx;
+            }
+
+            if (selectedIdx >= 0 && selectedIdx < _gridApps.Rows.Count)
+            {
+                _gridApps.ClearSelection();
+                _gridApps.Rows[selectedIdx].Selected = true;
+            }
+            if (firstDisplayed >= 0 && firstDisplayed < _gridApps.Rows.Count)
+            {
+                try { _gridApps.FirstDisplayedScrollingRowIndex = firstDisplayed; } catch { }
+            }
         }
-
-        if (selectedIdx >= 0 && selectedIdx < _gridApps.Rows.Count)
+        finally
         {
-            _gridApps.ClearSelection();
-            _gridApps.Rows[selectedIdx].Selected = true;
+            _gridApps.ResumeLayout();
+            _suppressSelectionChange = false;
         }
-        if (firstDisplayed >= 0 && firstDisplayed < _gridApps.Rows.Count)
-        {
-            try { _gridApps.FirstDisplayedScrollingRowIndex = firstDisplayed; } catch { }
-        }
-        _gridApps.ResumeLayout();
 
         UpdateCommandDeck();
     }
@@ -1392,11 +1455,12 @@ public sealed class MainForm : Form
 
     private void HandleEngineAttemptEvent(AttemptEvent ev)
     {
-        if (IsDisposed) return;
+        if (IsDisposed || !IsHandleCreated) return;
         try
         {
             BeginInvoke(() =>
             {
+                if (IsDisposed) return;
                 string dest = string.IsNullOrEmpty(ev.RemoteHost)
                     ? $"{ev.RemoteIp}:{ev.RemotePort} ({ev.Protocol})"
                     : $"{ev.RemoteHost} ({ev.RemoteIp}:{ev.RemotePort})";
@@ -1413,7 +1477,8 @@ public sealed class MainForm : Form
                     _gridLog.Rows.RemoveAt(_gridLog.Rows.Count - 1);
             });
         }
-        catch { }
+        catch (ObjectDisposedException) { }
+        catch (InvalidOperationException) { }
     }
 
     private void AppendUiEvent(string outcome, string app, string reason)
@@ -1425,16 +1490,18 @@ public sealed class MainForm : Form
 
     private void HandleEnginePendingAlert(PendingAlert alert)
     {
-        if (IsDisposed) return;
+        if (IsDisposed || !IsHandleCreated) return;
         try
         {
             BeginInvoke(() =>
             {
+                if (IsDisposed) return;
                 if (!_alertBanner.Visible)
                     ShowNextQueuedAlert();
             });
         }
-        catch { }
+        catch (ObjectDisposedException) { }
+        catch (InvalidOperationException) { }
     }
 
     private void ShowNextQueuedAlert()
@@ -1496,9 +1563,9 @@ public sealed class MainForm : Form
 
         _trayIcon.ContextMenuStrip = menu;
         _trayIcon.Text = "DataCommand — Hotspot & VPN Command Center";
+        UpdateTrayIcon();
         _trayIcon.Visible = true;
         _trayIcon.DoubleClick += (_, _) => RestoreFromTray();
-        UpdateTrayIcon();
     }
 
     private void UpdateTrayIcon()
@@ -1539,6 +1606,9 @@ public sealed class MainForm : Form
 
     private void ShutdownEngine()
     {
+        if (_shutdownDone) return;
+        _shutdownDone = true;
+
         _uiTimer.Stop();
         _linkTimer.Stop();
         _networkEngine.Dispose();

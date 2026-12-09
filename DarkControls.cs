@@ -41,7 +41,8 @@ public class RoundedCard : Panel
     public RoundedCard()
     {
         SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint |
-                 ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+                 ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw |
+                 ControlStyles.SupportsTransparentBackColor, true);
         BackColor = Color.Transparent;
     }
 
@@ -157,7 +158,8 @@ public sealed class DualSparklineControl : Control
     public DualSparklineControl()
     {
         SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint |
-                 ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+                 ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw |
+                 ControlStyles.SupportsTransparentBackColor, true);
         BackColor = Color.Transparent;
     }
 
@@ -174,6 +176,7 @@ public sealed class DualSparklineControl : Control
     protected override void OnPaintBackground(PaintEventArgs e)
     {
         Color parentBg = Parent is RoundedCard rc ? rc.FillColor : (Parent?.BackColor ?? Theme.BgCard);
+        if (parentBg == Color.Transparent) parentBg = Theme.BgCard;
         using var bg = new SolidBrush(parentBg);
         e.Graphics.FillRectangle(bg, ClientRectangle);
     }
@@ -240,7 +243,8 @@ public sealed class BudgetBarControl : Control
     public BudgetBarControl()
     {
         SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint |
-                 ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+                 ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw |
+                 ControlStyles.SupportsTransparentBackColor, true);
         BackColor = Color.Transparent;
         Height = 10;
     }
@@ -248,6 +252,7 @@ public sealed class BudgetBarControl : Control
     protected override void OnPaintBackground(PaintEventArgs e)
     {
         Color parentBg = Parent is RoundedCard rc ? rc.FillColor : (Parent?.BackColor ?? Theme.BgCard);
+        if (parentBg == Color.Transparent) parentBg = Theme.BgCard;
         using var bg = new SolidBrush(parentBg);
         e.Graphics.FillRectangle(bg, ClientRectangle);
     }
