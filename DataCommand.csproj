@@ -1,0 +1,39 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <AssemblyName>DataCommand</AssemblyName>
+    <RootNamespace>DataCommand</RootNamespace>
+    <Version>1.0.0</Version>
+    <FileVersion>1.0.0.0</FileVersion>
+    <AssemblyVersion>1.0.0.0</AssemblyVersion>
+    <Product>DataCommand</Product>
+    <Description>Windows 11 Hotspot &amp; Per-App Internet Command Center — live monitor, hog recognition, quarantine, thread freeze, and KB/s throttling</Description>
+
+    <!-- Single-file standalone win-x64 defaults -->
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <SelfContained>true</SelfContained>
+    <PublishSingleFile>true</PublishSingleFile>
+    <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
+    <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
+    <DebugType>none</DebugType>
+    <DebugSymbols>false</DebugSymbols>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="System.ServiceProcess.ServiceController" Version="8.0.0" />
+  </ItemGroup>
+
+  <!-- Embed WinDivert x64 binaries when present in native/x64/ (populated by CI or local setup script) -->
+  <ItemGroup Condition="Exists('native/x64/WinDivert.dll') and Exists('native/x64/WinDivert64.sys')">
+    <EmbeddedResource Include="native/x64/WinDivert.dll" LogicalName="DataCommand.Native.WinDivert.dll" />
+    <EmbeddedResource Include="native/x64/WinDivert64.sys" LogicalName="DataCommand.Native.WinDivert64.sys" />
+  </ItemGroup>
+
+</Project>
